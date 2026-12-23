@@ -1,0 +1,550 @@
+import { DETAIL, Sheet } from "./sheet.js";
+import { HIGHLIGHTS, INKS, PAPERS, PEN_LIST, RULINGS, describePaper, describePen } from "./pens.js";
+import { connectInput } from "./input.js";
+import * as store from "./store.js";
+
+const $ = (id) => document.getElementById(id);
+const PAGE_LONG_MM = 150;
+/** While ink only dries, half the frames look the same and cost half as much. */
+const DRYING_MS = 32;
+const DRAWING_MS = 15;
+const PAUSE_BEFORE_STORING_MS = 2500;
+/** After this many events a drawing would start to take long to open, so the ink is stored at the next pause even if it is wet. */
+const MANY_EVENTS = 5000;
+
+const prefs = (() => {
+  const usual = { pen: "fountain", pens: {}, paper: "Cream office", ruling: "none", finger: true, detail: "standard", pencilSeen: false, last: null };
+
+  try { return { ...usual, ...JSON.parse(localStorage.getItem("ink-sketchbook") ?? "{}") }; } catch { return usual; }
+})();
+
+function keepPrefs() {
+  try { localStorage.setItem("ink-sketchbook", JSON.stringify(prefs)); } catch { /* Storage can be blocked; the app then starts as usual next time. */ }
+}
+
+let sheet = null;
+let input = null;
+let drawing = null;
+let isStored = false;
+/** Where each saved part of the list of events starts and ends, and whether it has changed since. */
+let parts = [];
+let busy = true;
+let frameAsked = false;
+let previous = null;
+let wet = false;
+let idleTimer = 0;
+let barTimer = 0;
+let queue = Promise.resolve();
+let warned = false;
+
+/* ---------- Messages ---------- */
+
+let noteTimer = 0;
+
+function say(text, { action, onAction, lasts = 4000 } = {}) {
+  const note = $("note");
+
+  clearTimeout(noteTimer);
+  note.replaceChildren(text);
+
+  if (action) {
+    const button = document.createElement("button");
+
+    button.textContent = action;
+    button.onclick = onAction;
+    note.append(button);
+  }
+
+  note.hidden = !text;
+  if (lasts && !action) noteTimer = setTimeout(() => { note.hidden = true; }, lasts);
+}
+
+/* ---------- The frame loop: it stops when the pen is up and the ink is dry ---------- */
+
+function wake() {
+  clearTimeout(idleTimer);
+  if (frameAsked || document.hidden) return;
+  frameAsked = true;
+  requestAnimationFrame(tick);
+}
+
+function tick(now) {
+  frameAsked = false;
+  if (busy || !sheet?.page) { previous = null; return; }
+
+  const elapsed = previous === null ? Infinity : now - previous;
+  const drawingNow = sheet.stroke || sheet.ending || sheet.sim.stampCount > 0;
+
+  if (elapsed < (drawingNow || sheet.viewMoved ? DRAWING_MS : DRYING_MS) - 2) { frameAsked = true; requestAnimationFrame(tick); return; }
+
+  previous = now;
+  wet = sheet.step(Math.min(elapsed / 1000, 0.05) || 1 / 60);
+  if (sheet.needsDrawing) sheet.draw();
+  refreshUndo();
+
+  if (wet || sheet.needsDrawing || sheet.stroke) {
+    frameAsked = true;
+    requestAnimationFrame(tick);
+  } else {
+    previous = null;
+    idleTimer = setTimeout(() => storeInk(), PAUSE_BEFORE_STORING_MS);
+  }
+}
+
+/* ---------- Saving ---------- */
+
+/** One thing at a time, in order. A failure is reported and does not stop what comes after it. */
+function enqueue(act) {
+  const answer = queue.then(act);
+
+  queue = answer.catch((error) => {
+    console.error(error);
+    if (!warned) say("This drawing is not being saved: the browser refused storage. Save it as a picture before you leave.", { action: "OK", onAction: () => { $("note").hidden = true; } });
+    warned = true;
+  });
+
+  return queue;
+}
+
+function describeDrawing() {
+  drawing.lastPen = sheet.lastPen;
+  drawing.updated = Date.now();
+  prefs.last = drawing.id;
+  keepPrefs();
+}
+
+/** Saves what the pen did since the last time. Quick enough for after every stroke. */
+function saveStrokes() {
+  if (!sheet || busy) return queue;
+
+  const { events, epoch } = sheet;
+  const end = parts.at(-1)?.to ?? 0;
+
+  if (events.length > end) parts.push({ from: end, to: events.length, changed: true });
+
+  const changed = parts.map((part, index) => ({ ...part, index })).filter((part) => part.changed);
+
+  if (!changed.length || (!isStored && !sheet.lastPen)) return queue;
+  for (const part of parts) part.changed = false;
+
+  const ready = changed.map(({ from, to, index }) => ({ epoch, part: index, events: events.slice(from, to) }));
+  const target = drawing;
+
+  describeDrawing();
+  isStored = true;
+
+  return enqueue(() => store.saveStrokes(target, ready));
+}
+
+/** Stores the ink itself, with a fresh picture for the gallery. */
+async function storeInk({ now = false } = {}) {
+  if (!sheet || busy || (!now && input?.busy) || !sheet.lastPen || !isStored) return;
+  if (sheet.events.every((event) => event.kind === "wait") && drawing.picture && !sheet.stale) return;
+
+  sheet.settle();
+
+  const ink = sheet.takeInk();
+
+  // What the pen did is still saved, so nothing is lost.
+  if (!ink) return;
+
+  const { epoch } = sheet;
+  const target = drawing;
+  const picture = sheet.picture(520);
+
+  sheet.stale = false;
+  parts = [];
+  target.picture = await new Promise((resolve) => picture.toBlob((blob) => (blob ? blob.arrayBuffer().then(resolve) : resolve(null)), "image/jpeg", 0.86));
+  if (target === drawing) describeDrawing();
+
+  return enqueue(() => store.saveInk(target, ink, epoch));
+}
+
+/* ---------- Drawings ---------- */
+
+function measurePage() {
+  const aspect = window.innerWidth / window.innerHeight;
+
+  return aspect >= 1 ? { width: PAGE_LONG_MM, height: PAGE_LONG_MM / Math.min(aspect, 2.2) } : { width: PAGE_LONG_MM * Math.max(aspect, 1 / 2.2), height: PAGE_LONG_MM };
+}
+
+/** The sheet keeps its shape when the iPad is turned, and is then shown whole. */
+function fitCanvas() {
+  if (!sheet?.page) return;
+
+  const { width, height } = sheet.page;
+  const scale = Math.min(window.innerWidth / width, window.innerHeight / height);
+
+  $("sheet").style.width = `${width * scale}px`;
+  $("sheet").style.height = `${height * scale}px`;
+  sheet.fitPixels();
+  wake();
+}
+
+function showPaper() {
+  document.documentElement.style.setProperty("--paper", sheet.paper.paperColor);
+}
+
+async function newDrawing() {
+  busy = true;
+  drawing = { id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`, created: Date.now(), updated: Date.now(), page: measurePage(), paperName: prefs.paper, ruling: prefs.ruling, lastPen: null, picture: null };
+  isStored = false;
+  parts = [];
+  await sheet.lay({ page: drawing.page, paper: describePaper(prefs.paper, prefs.ruling) });
+  shown();
+}
+
+async function openDrawing(id) {
+  busy = true;
+
+  const kept = await store.openDrawing(id);
+
+  if (!kept) return newDrawing();
+
+  const events = [];
+  const newest = kept.parts.at(-1)?.epoch ?? 0;
+
+  drawing = kept.drawing;
+  isStored = true;
+  parts = [];
+
+  for (const part of kept.parts) {
+    if (part.epoch === newest) parts.push({ from: events.length, to: events.length + part.events.length, changed: false });
+    for (const event of part.events) events.push(event);
+  }
+
+  const mixed = kept.parts.some((part) => part.epoch !== newest);
+  const slow = setTimeout(() => say("Opening your drawing…", { lasts: 0 }), 400);
+
+  try {
+    await sheet.lay({
+      page: drawing.page, paper: describePaper(drawing.paperName, drawing.ruling), lastPen: drawing.lastPen, ink: kept.ink, events, epoch: Math.max(newest, kept.epoch ?? 0),
+    }, (share) => { if (!$("note").hidden) say(`Opening your drawing… ${Math.round(share * 100)}%`, { lasts: 0 }); });
+  } finally {
+    clearTimeout(slow);
+    $("note").hidden = true;
+  }
+
+  sheet.stale = mixed;
+  shown();
+  if (mixed) await storeInk({ now: true });
+}
+
+function shown() {
+  document.body.classList.remove("loading");
+  busy = false;
+  previous = null;
+  if (isStored) { prefs.last = drawing.id; keepPrefs(); }
+  showPaper();
+  fitCanvas();
+  refreshPaper();
+  refreshUndo();
+  wake();
+}
+
+/* ---------- Tools ---------- */
+
+const chosen = (id = prefs.pen) => {
+  const pen = PEN_LIST.find((one) => one.id === id) ?? PEN_LIST[0];
+
+  return { pen, width: prefs.pens[id]?.width ?? pen.width, colour: prefs.pens[id]?.colour ?? pen.colour };
+};
+
+function usePen() {
+  const { pen, width, colour } = chosen();
+
+  sheet.setPen(describePen(pen.id, { width, colour }));
+  keepPrefs();
+  refreshPens();
+  wake();
+}
+
+function refreshPens() {
+  const { pen, width, colour } = chosen();
+
+  $("pens").innerHTML = PEN_LIST.map(({ id, name }) => {
+    const one = chosen(id);
+    const thick = Math.min(18, id === "smudge" ? 14 : one.width * 5);
+
+    return `<button data-pen="${id}" aria-pressed="${id === pen.id}"><svg viewBox="0 0 100 30"><path d="M12 19C28 2 38 28 52 15S76 8 88 15" stroke="${id === "smudge" ? "#8d92a0" : one.colour}" stroke-width="${thick}" opacity="${id === "smudge" ? 0.35 : 1}"/></svg>${name}</button>`;
+  }).join("");
+  $("width").value = (width - pen.range[0]) / (pen.range[1] - pen.range[0]);
+  $("width-now").textContent = `${width.toFixed(width < 2 ? 2 : 1)} mm`;
+  $("inkrow").hidden = pen.id === "smudge";
+  $("inks").innerHTML = (pen.id === "highlighter" ? HIGHLIGHTS : INKS).map((ink) => `<button data-ink="${ink}" aria-pressed="${ink === colour}" aria-label="Ink ${ink}"><i style="background:${ink}"></i></button>`).join("")
+    + `<label aria-label="Any colour"><i></i><input id="anycolour" type="color" value="${colour}"></label>`;
+  $("anycolour").onchange = (event) => choose({ colour: event.target.value });
+  $("inkdot").style.background = pen.id === "smudge" ? "#8d92a0" : colour;
+}
+
+function choose(change) {
+  prefs.pens[prefs.pen] = { ...prefs.pens[prefs.pen], ...change };
+  usePen();
+}
+
+function refreshPaper() {
+  $("papers").innerHTML = PAPERS.map(({ name, color }) => `<button data-paper="${name}" aria-pressed="${name === drawing.paperName}"><i style="background:${color}"></i>${name}</button>`).join("");
+  $("rulings").innerHTML = RULINGS.map(([id, name]) => `<button data-ruling="${id}" aria-pressed="${id === drawing.ruling}">${name}</button>`).join("");
+}
+
+function usePaper(change) {
+  Object.assign(drawing, change);
+  prefs.paper = drawing.paperName;
+  prefs.ruling = drawing.ruling;
+  keepPrefs();
+  sheet.settle();
+  sheet.changePaper(describePaper(drawing.paperName, drawing.ruling));
+  showPaper();
+  refreshPaper();
+  saveStrokes();
+  wake();
+}
+
+function refreshUndo() {
+  $("b-undo").disabled = !sheet.undoing.canUndo;
+  $("b-redo").disabled = !sheet.undoing.canRedo;
+}
+
+function step(back) {
+  if (busy || input.busy) return;
+
+  const range = back ? sheet.undo() : sheet.redo();
+
+  if (!range) return;
+
+  if (range.stale) sheet.stale = true;
+  else for (const part of parts) if (part.from < range.to && part.to > range.from) part.changed = true;
+
+  refreshUndo();
+  wake();
+  if (range.stale) { clearTimeout(step.timer); step.timer = setTimeout(() => storeInk(), 700); } else saveStrokes();
+}
+
+function refreshMore() {
+  $("finger").checked = prefs.finger;
+  for (const button of $("details").children) button.setAttribute("aria-pressed", String(button.dataset.detail === prefs.detail));
+}
+
+/* ---------- Panels ---------- */
+
+const PANELS = { "b-pen": "p-pen", "b-paper": "p-paper", "b-more": "p-more" };
+
+function showPanel(id) {
+  for (const [button, panel] of Object.entries(PANELS)) {
+    const open = button === id && $(panel).hidden;
+
+    $(panel).hidden = !open;
+    $(button).setAttribute("aria-expanded", String(open));
+  }
+}
+
+async function showGallery() {
+  showPanel(null);
+  saveStrokes();
+  await storeInk({ now: true });
+  await queue;
+
+  let drawings = [];
+
+  try { drawings = await store.listDrawings(); } catch (error) { console.error(error); }
+
+  $("cards").replaceChildren(...drawings.map((one) => {
+    const card = document.createElement("li"), open = document.createElement("button"), foot = document.createElement("div"), when = document.createElement("span"), del = document.createElement("button");
+
+    open.className = `open${one.id === drawing.id ? " now" : ""}`;
+    open.style.aspectRatio = `${one.page.width} / ${one.page.height}`;
+    when.textContent = new Date(one.updated).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    open.setAttribute("aria-label", `Open drawing from ${when.textContent}`);
+
+    if (one.picture) {
+      const picture = document.createElement("img");
+
+      picture.src = URL.createObjectURL(new Blob([one.picture], { type: "image/jpeg" }));
+      picture.onload = () => URL.revokeObjectURL(picture.src);
+      picture.alt = "";
+      open.append(picture);
+    }
+
+    open.onclick = async () => {
+      $("gallery").hidden = true;
+      if (one.id !== drawing.id) await openDrawing(one.id).catch(failed);
+      wake();
+    };
+    del.className = "del";
+    del.textContent = "Delete";
+    del.onclick = async () => {
+      if (!del.dataset.sure) {
+        del.dataset.sure = "yes";
+        del.textContent = "Delete for good?";
+        setTimeout(() => { delete del.dataset.sure; del.textContent = "Delete"; }, 3500);
+        return;
+      }
+
+      await enqueue(() => store.deleteDrawing(one.id));
+      card.remove();
+      if (one.id === drawing.id) await newDrawing();
+    };
+    foot.append(when, del);
+    card.append(open, foot);
+
+    return card;
+  }));
+
+  $("gallery").hidden = false;
+}
+
+/* ---------- Pictures ---------- */
+
+let picture = null;
+
+async function showExport() {
+  if (busy) return;
+  showPanel(null);
+  sheet.settle();
+
+  const blob = await new Promise((resolve) => sheet.picture(3000).toBlob(resolve, "image/png"));
+
+  if (!blob) { say("The picture could not be made. Try again in a moment."); return; }
+
+  picture = new File([blob], `Ink ${new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", ".")}.png`, { type: "image/png" });
+  URL.revokeObjectURL($("picture").src);
+  $("picture").src = URL.createObjectURL(blob);
+  $("export-note").textContent = matchMedia("(pointer: coarse)").matches ? "You can also touch and hold the picture to add it to Photos." : "";
+  $("export").hidden = false;
+}
+
+async function savePicture() {
+  try {
+    const downloads = window.claude ? await window.claude.use("downloads") : null;
+
+    if (downloads) await downloads.save({ filename: picture.name, data: picture });
+    else if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [picture] })) await navigator.share({ files: [picture] });
+    else {
+      const link = document.createElement("a");
+
+      link.href = $("picture").src;
+      link.download = picture.name;
+      link.click();
+    }
+  } catch (error) {
+    if (error?.name !== "AbortError") $("export-note").textContent = "That did not work here. Touch and hold the picture to save it instead.";
+  }
+}
+
+/* ---------- Start ---------- */
+
+function failed(error) {
+  console.error(error);
+  busy = false;
+  say(`Something went wrong: ${error.message}`, { action: "Reload", onAction: () => location.reload() });
+}
+
+function connect() {
+  input = connectInput($("sheet"), sheet, {
+    ready: () => !busy,
+    fingerDraws: () => prefs.finger,
+    onPencil() {
+      if (prefs.pencilSeen) return;
+      prefs.pencilSeen = true;
+      prefs.finger = false;
+      keepPrefs();
+      refreshMore();
+      say("Pencil found. Fingers now move the page instead of drawing.");
+    },
+    onStart() {
+      clearTimeout(barTimer);
+      showPanel(null);
+      document.body.classList.add("drawing");
+    },
+    onEnd() {
+      clearTimeout(barTimer);
+      barTimer = setTimeout(() => document.body.classList.remove("drawing"), 900);
+      // The stroke's last touches reach the ink in the next frame.
+      setTimeout(() => {
+        if (input.busy) return;
+        saveStrokes();
+        if (sheet.events.length > MANY_EVENTS) setTimeout(() => { if (!input.busy) storeInk(); }, 1500);
+      }, 60);
+    },
+    wake,
+  });
+
+  for (const id of Object.keys(PANELS)) $(id).onclick = () => showPanel(id);
+  $("pens").onclick = (event) => { const id = event.target.closest("[data-pen]")?.dataset.pen; if (id) { prefs.pen = id; usePen(); } };
+  $("inks").onclick = (event) => { const ink = event.target.closest("[data-ink]")?.dataset.ink; if (ink) choose({ colour: ink }); };
+  $("width").oninput = (event) => { const { range } = chosen().pen; choose({ width: range[0] + (range[1] - range[0]) * Number(event.target.value) }); };
+  $("papers").onclick = (event) => { const name = event.target.closest("[data-paper]")?.dataset.paper; if (name) usePaper({ paperName: name }); };
+  $("rulings").onclick = (event) => { const id = event.target.closest("[data-ruling]")?.dataset.ruling; if (id) usePaper({ ruling: id }); };
+  $("finger").onchange = (event) => { prefs.finger = event.target.checked; keepPrefs(); };
+  $("details").onclick = (event) => {
+    const { detail } = event.target.dataset;
+
+    if (!detail || detail === prefs.detail) return;
+    prefs.detail = detail;
+    keepPrefs();
+    sheet.changeDetail(detail);
+    refreshMore();
+    refreshUndo();
+    wake();
+  };
+  $("b-fit").onclick = () => { sheet.setView({ x: 0, y: 0, zoom: 1 }); showPanel(null); wake(); };
+  $("b-undo").onclick = () => step(true);
+  $("b-redo").onclick = () => step(false);
+  $("b-gallery").onclick = () => showGallery().catch(failed);
+  $("b-close").onclick = () => { $("gallery").hidden = true; wake(); };
+  $("b-new").onclick = async () => { $("gallery").hidden = true; await newDrawing().catch(failed); };
+  $("b-export").onclick = () => showExport().catch(failed);
+  $("b-save").onclick = savePicture;
+  $("b-export-close").onclick = () => { $("export").hidden = true; wake(); };
+
+  addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
+    event.preventDefault();
+    step(!event.shiftKey);
+  });
+
+  let turning = 0;
+
+  addEventListener("resize", () => { clearTimeout(turning); turning = setTimeout(() => {
+    // A sheet nobody has drawn on yet is simply cut again to the new shape.
+    if (!busy && !isStored && !sheet.lastPen && !sheet.stroke) newDrawing().catch(failed);
+    else fitCanvas();
+  }, 120); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { input.stop(); sheet.settle(); saveStrokes(); } else { previous = null; wake(); }
+  });
+  addEventListener("pagehide", () => { input.stop(); sheet.settle(); saveStrokes(); });
+
+  $("sheet").addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    busy = true;
+
+    const last = Number(sessionStorage.getItem("ink-lost") ?? 0);
+
+    sessionStorage.setItem("ink-lost", String(Date.now()));
+    // Every finished stroke is already saved, so starting again loses nothing. Twice in a row needs a person.
+    if (Date.now() - last > 60000) queue.then(() => location.reload());
+    else say("The iPad ran short of graphics memory. Your drawing is saved.", { action: "Reopen", onAction: () => location.reload() });
+  });
+}
+
+async function start() {
+  sheet = new Sheet($("sheet"));
+  if (!DETAIL[prefs.detail]) prefs.detail = "standard";
+  sheet.setDetail(prefs.detail);
+  connect();
+  usePen();
+  refreshMore();
+  navigator.storage?.persist?.().catch(() => {});
+
+  if (prefs.last) await openDrawing(prefs.last).catch((error) => { console.error(error); return newDrawing(); });
+  else await newDrawing();
+}
+
+start().catch(failed);
+
+// For checking the app by hand or by script.
+window.sketchbook = { get sheet() { return sheet; }, get parts() { return parts; }, get awake() { return frameAsked; }, storeInk, saved: () => queue };
+
+// Hosted by itself, the app also works with no connection.
+if (window.top === window && !window.claude && navigator.serviceWorker && document.querySelector('link[rel="manifest"]')) navigator.serviceWorker.register("sw.js").catch(() => {});
