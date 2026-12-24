@@ -1,13 +1,14 @@
 /** The pens, inks and papers on offer, built from the engine's own presets. */
 import { DEFAULT_PARAMETERS } from "../engine/presets/default-parameters.js";
 import { PEN_PRESETS } from "../engine/presets/pen-presets.js";
+import { BRUSH_LIST } from "./brushes.js";
 import { PAPER_PRESETS, PAPER_PRESET_KEYS } from "../engine/presets/paper-presets.js";
 
 // Lit by the engine's drawn window, so no room photo has to be loaded.
 export const BASE = { ...DEFAULT_PARAMETERS, room: "window", wetRadius: 4, wetStrength: 1 };
 
 const PEN_KEYS = [
-  "pen", "opacity", "nibWidth", "stub", "nibAngle", "flex", "flow", "feedSpeed", "pressureFlow", "skipping", "impression", "inkColor", "strength", "soaking", "spreading",
+  "pen", "opacity", "nibWidth", "stub", "nibAngle", "flex", "layering", "flow", "feedSpeed", "pressureFlow", "skipping", "impression", "inkColor", "strength", "soaking", "spreading",
   "deepening", "thickColor", "dryingTime", "recedingAngle", "edgeDarkening", "dyeSplit", "sheen", "sheenColor", "shimmer",
   "highlightColor", "highlightWidth", "fluorescence", "smearing", "pressure", "pressureVariation", "downstrokes", "wetRadius", "wetStrength",
 ];
@@ -29,7 +30,7 @@ export const PEN_LIST = OFFERED.map(([id, name, preset, range]) => {
   const all = { ...BASE, ...values };
 
   return { id, name, range, width: id === "smudge" ? BASE.wetRadius : id === "highlighter" ? all.highlightWidth : all.nibWidth, colour: all.inkColor, values: all };
-});
+}).concat(BRUSH_LIST.map((brush) => ({ ...brush, brush: true, width: brush.values.nibWidth, colour: brush.values.inkColor, values: { ...BASE, ...brush.values } })));
 
 /** Everything the engine needs to know about one pen, with the width and colour chosen for it. */
 export function describePen(id, { width, colour } = {}) {

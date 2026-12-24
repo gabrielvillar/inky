@@ -1,7 +1,9 @@
 /** Keeps a copy of the app, so that it opens with no connection. With one, the newest files are used. */
-const CACHE = "ink-sketchbook-1";
+const CACHE = "ink-sketchbook-2";
 const FILES = [
   "./",
+  "app/backup.js",
+  "app/brushes.js",
   "app/input.js",
   "app/main.js",
   "app/pens.js",
@@ -52,11 +54,11 @@ const FILES = [
   "manifest.webmanifest"
 ];
 
-self.addEventListener("install", (event) => { event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES))); self.skipWaiting(); });
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("install", (event) => { event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: "reload" }))))); self.skipWaiting(); });
+self.addEventListener("activate", (event) => event.waitUntil(caches.keys().then((names) => Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || new URL(event.request.url).origin !== location.origin) return;
-  event.respondWith(fetch(event.request).then((answer) => {
+  event.respondWith(fetch(event.request, { cache: "no-cache" }).then((answer) => {
     if (answer.ok) { const copy = answer.clone(); caches.open(CACHE).then((cache) => cache.put(event.request, copy)); }
     return answer;
   }).catch(() => caches.match(event.request, { ignoreSearch: true })));

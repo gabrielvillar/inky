@@ -8,12 +8,15 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Ink">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- Not black-translucent: iOS 26 blurs the top of the page under it, and no page can turn that off. -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script>if (navigator.standalone || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches) document.documentElement.classList.add("installed");</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="app/style.css">
 </head>
 <body class="loading">
+<div id="top" aria-hidden="true"></div>
 <main id="desk"><canvas id="sheet" aria-label="Drawing sheet"></canvas></main>
 
 <nav id="bar" aria-label="Tools">
@@ -27,9 +30,13 @@
 </nav>
 
 <section class="pop" id="p-pen" aria-label="Pen and ink" hidden>
-  <div id="pens"></div>
+  <h2>Pens</h2>
+  <div id="pens" class="tools"></div>
+  <h2>Brushes</h2>
+  <div id="brushes" class="tools"></div>
   <label class="row">Width <input id="width" type="range" min="0" max="1" step="0.01"><output id="width-now"></output></label>
-  <div class="row" id="inkrow"><span>Ink</span><div id="inks"></div></div>
+  <label class="row">Drying <input id="drying" type="range" min="0" max="1" step="0.01"><output id="drying-now"></output></label>
+  <div class="row" id="inkrow"><span>Colour</span><div id="inks"></div></div>
 </section>
 <section class="pop" id="p-paper" aria-label="Paper" hidden>
   <div id="papers"></div>
@@ -40,7 +47,8 @@
   <div class="row"><span>Ink detail</span><div class="seg" id="details"><button data-detail="standard">Standard</button><button data-detail="fine">Fine</button></div></div>
   <p>Fine uses more battery and memory, and starts undo afresh.</p>
   <button id="b-fit" class="wide">Show whole page</button>
-  <p>Drawings are kept in this browser on this device. Ink engine: <a href="https://github.com/public/pen" target="_blank" rel="noopener">Wet Ink</a>, © 2026 Alex Stapleton, <a href="engine/LICENSE.txt" target="_blank" rel="noopener">MIT licence</a>.</p>
+  <div class="row two"><button id="b-backup" class="wide">Back up drawings</button><label class="wide file">Restore backup<input id="restore" type="file"></label></div>
+  <p>Drawings are kept only on this device, so back them up now and then. Ink engine: <a href="https://github.com/public/pen" target="_blank" rel="noopener">Wet Ink</a>, © 2026 Alex Stapleton, <a href="engine/LICENSE.txt" target="_blank" rel="noopener">MIT licence</a>.</p>
 </section>
 
 <section id="gallery" aria-label="Gallery" hidden>

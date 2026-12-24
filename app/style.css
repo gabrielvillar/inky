@@ -9,7 +9,13 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(-
 button:disabled{opacity:.3}
 a{color:var(--accent)}
 .main{background:var(--accent);color:#fff;font-weight:600}
+/* iOS 26 blurs the top of an app on the Home Screen unless it finds a solid, fixed, full-width strip there, more than 10px tall. */
+#top{display:none;position:fixed;z-index:50;top:0;left:0;right:0;height:var(--t);background:var(--paper);pointer-events:none}
+:root.installed{--t:max(env(safe-area-inset-top,0px),12px)}
+.installed #top{display:block}
+.installed body:has(#gallery:not([hidden])) #top{background:#e6e1d5}
 #desk{position:absolute;inset:0;display:grid;place-items:center}
+.installed #desk{top:var(--t)}
 .loading #sheet{visibility:hidden}
 #sheet{display:block;touch-action:none;cursor:crosshair;background:var(--paper)}
 
@@ -21,19 +27,22 @@ a{color:var(--accent)}
 .drawing #bar{opacity:0;transform:translate(-50%,-14px);pointer-events:none}
 
 .pop{position:absolute;top:calc(var(--t) + 74px);left:50%;transform:translateX(-50%);width:min(400px,calc(100vw - 20px));max-height:calc(100% - var(--t) - var(--b) - 90px);overflow-y:auto;touch-action:pan-y;padding:14px;border-radius:18px;background:var(--panel);box-shadow:0 1px 2px #0003,0 12px 40px #0003}
+.pop h2{margin:2px 0 8px;font-size:15px}
+#brushes{grid-template-columns:repeat(4,minmax(0,1fr))}#brushes button{font-size:13px;padding:8px 3px}
+.two{gap:8px;margin:8px 0}.two>*{flex:1}.file{min-height:44px;border-radius:12px;display:grid;place-items:center;position:relative;cursor:pointer}.file input{position:absolute;inset:0;opacity:0;width:100%}
 .pop p{margin:4px 0 10px;color:var(--soft);font-size:14px}
 .row{display:flex;align-items:center;gap:14px;min-height:48px}
 .row>span:first-child{flex:none}
 .row input[type=range]{flex:1;accent-color:var(--accent);touch-action:none;height:44px}
 .row output{flex:none;width:68px;white-space:nowrap;text-align:right;color:var(--soft);font-variant-numeric:tabular-nums}
 .row input[type=checkbox]{margin-left:auto;width:26px;height:26px;accent-color:var(--accent)}
-#pens,#papers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
-#pens button,#papers button{padding:8px 6px;font-size:14px;line-height:1.2;border:2px solid var(--line);display:grid;justify-items:center;align-content:start;gap:6px}
-#pens button[aria-pressed=true],#papers button[aria-pressed=true]{border-color:var(--accent)}
-#pens svg{width:100%;height:30px;fill:none;stroke-linecap:round;border-radius:6px;background:var(--paper)}
+.tools,#papers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
+.tools button,#papers button{padding:8px 6px;font-size:14px;line-height:1.2;border:2px solid var(--line);display:grid;justify-items:center;align-content:start;gap:6px}
+.tools button[aria-pressed=true],#papers button[aria-pressed=true]{border-color:var(--accent)}
+.tools svg{width:100%;height:30px;fill:none;stroke-linecap:round;border-radius:6px;background:var(--paper)}
 #papers i{width:100%;height:46px;border-radius:6px;box-shadow:inset 0 0 0 1px #0002}
-#inks{display:flex;flex-wrap:wrap;gap:4px}
-#inks button,#inks label{width:44px;min-height:44px;height:44px;padding:6px;display:grid;place-items:stretch;border-radius:50%}
+#inks{flex:1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px 0}
+#inks button,#inks label{width:100%;max-width:44px;place-items:center!important;min-height:44px;height:44px;padding:0;display:grid;border-radius:50%}
 #inks i,#inks input{border-radius:50%;box-shadow:inset 0 0 0 1px #0003;display:block;width:32px;height:32px}
 #inks [aria-pressed=true] i{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--accent)}
 #inks input{padding:0;border:0;opacity:0;position:absolute}
@@ -46,8 +55,10 @@ a{color:var(--accent)}
 #gallery{position:absolute;inset:0;background:#e6e1d5;overflow-y:auto;touch-action:pan-y;-webkit-overflow-scrolling:touch;padding:calc(var(--t) + 12px) calc(var(--r) + 24px) calc(var(--b) + 32px) calc(var(--l) + 24px)}
 #gallery header{display:flex;align-items:center;gap:8px;max-width:1240px;margin:0 auto 18px}
 #gallery h1{font-size:32px;line-height:1.05;margin:0 auto 0 0;letter-spacing:-.02em}
-#cards{list-style:none;margin:0 auto;padding:0;max-width:1240px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:22px 18px;align-items:end}
-#cards .open{display:block;width:100%;padding:0;border-radius:3px;overflow:hidden;box-shadow:0 1px 2px #0003,0 8px 20px #0002;background:var(--paper);min-height:120px}
+#cards{list-style:none;margin:0 auto;padding:0;max-width:1240px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:end;justify-items:center}
+/* Two rows of two fit on the screen, whatever the shape of the drawings. */
+#cards li{width:min(100%,calc(max(96px,(100dvh - var(--t) - var(--b) - 212px)/2)*var(--shape,1.4)))}
+#cards .open{display:block;width:100%;padding:0;border-radius:3px;overflow:hidden;box-shadow:0 1px 2px #0003,0 8px 20px #0002;background:var(--paper);}
 #cards .now{outline:3px solid var(--accent);outline-offset:3px}
 #cards img{display:block;width:100%;pointer-events:none}
 #cards div{display:flex;align-items:center;justify-content:space-between;font-size:14px;color:#4c4a42;padding-top:2px}

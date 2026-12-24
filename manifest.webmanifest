@@ -3,7 +3,7 @@
   "short_name": "Ink",
   "start_url": "./",
   "scope": "./",
-  "display": "fullscreen",
+  "display": "standalone",
   "background_color": "#f5f0e3",
   "theme_color": "#f5f0e3",
   "icons": [

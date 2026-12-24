@@ -20,6 +20,8 @@ export const DETAIL = {
   fine: { detail: 1600, steps: 4, scatterTaps: 8, megapixels: 3.6, undo: 160e6 },
 };
 
+/** Usual speed of a brush, in mm a second. */
+const BRUSH_SPEED = 70;
 const NOTHING = new Float64Array(0);
 
 function join(a, b) {
@@ -48,6 +50,8 @@ export class Sheet {
     this.viewMoved = true;
     /** Counts how many times the stored ink has been brought up to date, which starts the list of events afresh. */
     this.epoch = 0;
+    /** How long ink takes to dry, next to usual. */
+    this.drying = 1;
     this.stepsRun = 0;
     this.picturesDrawn = 0;
   }
@@ -130,7 +134,12 @@ export class Sheet {
     this.fitPixels();
   }
 
-  look(pen) { return { ...BASE, ...this.paper, ...pen }; }
+  look(pen) {
+    const all = { ...BASE, ...this.paper, ...pen };
+
+    // Ink dries by going into the air and into the paper. The second goes with the square of how well it soaks.
+    return { ...all, dryingTime: all.dryingTime * this.drying, soaking: all.soaking / Math.sqrt(this.drying) };
+  }
 
   findPoint(clientX, clientY) {
     const box = this.canvas.getBoundingClientRect();
@@ -161,7 +170,7 @@ export class Sheet {
     const resampler = new PointerResampler({ spacing: 0.3 });
 
     resampler.start(point);
-    this.stroke = { motion: new SpringyPen(point), resampler, pressure: first, wanted: pressure, bearing: 0, smoother: new PressureSmoother(0.05, first), settings, medium: PENS[settings.pen] };
+    this.stroke = { motion: new SpringyPen(point), resampler, pressure: first, wanted: pressure, bearing: 0, heading: null, smoother: new PressureSmoother(0.05, first), settings, medium: PENS[settings.pen] };
   }
 
   follow(point, pressure) {
@@ -179,6 +188,13 @@ export class Sheet {
     for (const place of stroke.resampler.finish()) stroke.motion.follow(place);
     stroke.motion.move(1 / 120, (from, span) => this.press(from, span));
     stroke.motion.finish((from, span) => this.press(from, span));
+
+    // A brush that was only set down leaves the shape of its tip.
+    if (stroke.medium.follows && !stroke.heading) {
+      stroke.heading = { x: 0, y: -1 };
+      this.press({ x: stroke.motion.x, y: stroke.motion.y }, 1 / 30);
+    }
+
     this.stroke = null;
     this.ending = true;
   }
@@ -189,7 +205,29 @@ export class Sheet {
 
     stroke.bearing = bearDown(stroke.bearing, motion.velocityY, span);
     stroke.pressure = stroke.smoother.step(stroke.wanted ?? pressWith(settings, stroke.bearing * settings.downstrokes), span);
-    putPenDown(this.sim, findFootprint(medium, settings, stroke.pressure, 0), from, { x: motion.x, y: motion.y }, span, stroke.pressure);
+
+    if (medium.follows) {
+      const x = motion.x - from.x, y = motion.y - from.y, moved = Math.hypot(x, y);
+
+      if (moved > 1e-4) {
+        // Hair needs about its own width to swing round.
+        const share = Math.min(1, moved / Math.max(0.4, settings.nibWidth * 0.35));
+        const heading = stroke.heading ?? { x: x / moved, y: y / moved };
+        const next = { x: heading.x + (x / moved - heading.x) * share, y: heading.y + (y / moved - heading.y) * share };
+
+        stroke.heading = Math.hypot(next.x, next.y) > 0.05 ? next : { x: x / moved, y: y / moved };
+      }
+    }
+
+    // Until it moves, there is no telling which way a brush will turn.
+    if (medium.follows && !stroke.heading) return;
+
+    const turn = stroke.heading ? (Math.atan2(stroke.heading.y, stroke.heading.x) * 180) / Math.PI + 90 : 0;
+
+    // A brush leaves as much paint for each mm whatever its speed. Paint that went by time would show every change of pace as a band.
+    const laying = medium.follows ? Math.hypot(motion.x - from.x, motion.y - from.y) / BRUSH_SPEED || span : span;
+
+    putPenDown(this.sim, findFootprint(medium, settings, stroke.pressure, turn), from, { x: motion.x, y: motion.y }, laying, stroke.pressure);
   }
 
   /** Moves the ink on. Returns false once the pen is up and everything is dry. */
@@ -270,6 +308,24 @@ export class Sheet {
     const entry = this.undoing.undo();
 
     return entry && this.swapped(entry, entry.penBefore, true);
+  }
+
+  /** Takes back the stroke being drawn, as if it had never begun. */
+  discard() {
+    if (!this.stroke) return null;
+
+    const before = this.undoing.done.length;
+    const open = this.undoing.open;
+
+    this.settle();
+    // A stroke that never reached the sheet leaves nothing to take back.
+    if (this.undoing.done.at(-1) !== open || (before === 0 && !this.undoing.canUndo)) return null;
+
+    const range = this.undo();
+
+    this.undoing.drop(this.undoing.undone.pop());
+
+    return range;
   }
 
   redo() {

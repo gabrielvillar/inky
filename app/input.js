@@ -3,11 +3,22 @@
  * Until then one finger draws, so that the app also works without a Pencil.
  */
 const LONG_ENOUGH_TO_MEAN_IT = 600;
+/** The two fingers of a pinch never land together. The first only draws once it is clear that no second is coming. */
+const WAIT_FOR_SECOND_MS = 110;
+const CLEARLY_DRAWING_PX = 16;
+/** A second finger this soon after a line began still makes it a pinch, and the line is taken back. */
+const STILL_A_PINCH_MS = 450;
+/** Fingers often touch again as they leave. */
+const AFTER_PINCH_MS = 300;
 
-export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, onEnd, wake, ready }) {
+export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, onEnd, onDiscard, wake, ready }) {
   const touches = new Map();
   let drawing = null;
   let from = null;
+  /** A finger that has landed but does not draw yet, with where it has been. */
+  let waiting = null;
+  let startedAt = 0;
+  let pinchedAt = -Infinity;
 
   const middle = () => {
     const all = [...touches.values()];
@@ -19,9 +30,27 @@ export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, on
   const startMoving = () => { from = touches.size ? { ...middle(), view: { ...sheet.view }, at: performance.now(), first: from?.first ?? { ...sheet.view } } : null; };
   const pressureOf = (event) => (event.pointerType === "pen" ? Math.max(0.05, event.pressure) : null);
 
+  function forget() {
+    clearTimeout(waiting?.timer);
+    waiting = null;
+  }
+
+  /** The waiting finger draws after all, from where it first touched. */
+  function drawWaiting() {
+    if (!waiting) return;
+
+    const { places } = waiting;
+
+    forget();
+    if (!ready()) return;
+    start(places[0]);
+    for (const place of places.slice(1)) sheet.follow(sheet.findPoint(place.clientX, place.clientY), null);
+  }
+
   function start(event) {
+    startedAt = performance.now();
     drawing = event.pointerId;
-    canvas.setPointerCapture(event.pointerId);
+    try { canvas.setPointerCapture(event.pointerId); } catch { /* A quick tap has already gone. */ }
     sheet.begin(sheet.findPoint(event.clientX, event.clientY), pressureOf(event));
     onStart();
     wake();
@@ -43,6 +72,7 @@ export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, on
       onPencil();
       // A palm that landed first may have nudged the page.
       if (from && performance.now() - from.at < LONG_ENOUGH_TO_MEAN_IT) sheet.setView(from.first);
+      forget();
       touches.clear();
       from = null;
       stop();
@@ -53,10 +83,26 @@ export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, on
       if (penIsDown) return;
       touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
-      if (fingerDraws() && touches.size === 1) {
-        start(event);
+      if (touches.size === 1) {
+        // A tap that is still waiting to become a dot was the first of two.
+        if (waiting) forget();
+        if (!fingerDraws()) startMoving();
+        else if (performance.now() - pinchedAt > AFTER_PINCH_MS) {
+          waiting = { places: [{ pointerId: event.pointerId, pointerType: "touch", clientX: event.clientX, clientY: event.clientY }], timer: setTimeout(drawWaiting, WAIT_FOR_SECOND_MS) };
+        }
       } else {
-        if (drawing !== null) stop();
+        forget();
+
+        if (drawing !== null) {
+          if (performance.now() - startedAt < STILL_A_PINCH_MS) {
+            drawing = null;
+            onDiscard(sheet.discard());
+            onEnd();
+          } else {
+            stop();
+          }
+        }
+
         startMoving();
       }
     } else if (event.button === 0) {
@@ -71,6 +117,15 @@ export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, on
       for (const move of moves.length ? moves : [event]) sheet.follow(sheet.findPoint(move.clientX, move.clientY), pressureOf(move));
       if (touches.has(event.pointerId)) touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
       wake();
+      return;
+    }
+
+    if (waiting?.places[0].pointerId === event.pointerId) {
+      const [first] = waiting.places;
+
+      waiting.places.push({ clientX: event.clientX, clientY: event.clientY });
+      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) > CLEARLY_DRAWING_PX) drawWaiting();
       return;
     }
 
@@ -90,10 +145,18 @@ export function connectInput(canvas, sheet, { fingerDraws, onPencil, onStart, on
   });
 
   const lift = (event) => {
+    if (touches.size > 1) pinchedAt = performance.now();
+
     const moved = touches.delete(event.pointerId);
 
     if (event.pointerId === drawing) stop();
-    else if (moved) startMoving();
+    else if (waiting?.places[0].pointerId === event.pointerId) {
+      // A tap makes a dot, unless another finger lands in the meantime.
+      clearTimeout(waiting.timer);
+      if (event.type === "pointercancel") forget();
+      else waiting.timer = setTimeout(() => { drawWaiting(); stop(); }, WAIT_FOR_SECOND_MS);
+    } else if (moved && from) startMoving();
+    if (moved && from) pinchedAt = performance.now();
     if (touches.size === 0) from = null;
   };
 

@@ -94,3 +94,23 @@ export const deleteDrawing = (id) => transact("readwrite", (store) => {
   store("ink").delete(id);
   store("events").delete(partsOf(id));
 });
+
+/** Everything as it is stored, for a backup. */
+export async function readAll() {
+  const [drawings, ink, events] = await transact("readonly", (store) => Promise.all(["drawings", "ink", "events"].map((name) => done(store(name).getAll()))));
+
+  return { drawings, ink, events };
+}
+
+/** Adds the drawings of a backup. One that is already here stays, unless the backup's is newer. Returns the ids that were added. */
+export async function addAll({ drawings, ink, events }) {
+  const here = new Map((await listDrawings()).map((one) => [one.id, one.updated]));
+  const wanted = new Set(drawings.filter((one) => !(here.get(one.id) >= one.updated)).map((one) => one.id));
+
+  await transact("readwrite", (store) => {
+    for (const id of wanted) { store("ink").delete(id); store("events").delete(partsOf(id)); }
+    for (const [name, records] of Object.entries({ drawings, ink, events })) for (const record of records) if (wanted.has(record.id)) store(name).put(record);
+  });
+
+  return wanted;
+}

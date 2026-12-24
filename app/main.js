@@ -1,6 +1,7 @@
 import { DETAIL, Sheet } from "./sheet.js";
 import { HIGHLIGHTS, INKS, PAPERS, PEN_LIST, RULINGS, describePaper, describePen } from "./pens.js";
 import { connectInput } from "./input.js";
+import { packBackup, unpackBackup } from "./backup.js";
 import * as store from "./store.js";
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +14,7 @@ const PAUSE_BEFORE_STORING_MS = 2500;
 const MANY_EVENTS = 5000;
 
 const prefs = (() => {
-  const usual = { pen: "fountain", pens: {}, paper: "Cream office", ruling: "none", finger: true, detail: "standard", pencilSeen: false, last: null };
+  const usual = { pen: "fountain", pens: {}, paper: "Cream office", ruling: "none", finger: true, detail: "standard", drying: 1, pencilSeen: false, last: null };
 
   try { return { ...usual, ...JSON.parse(localStorage.getItem("ink-sketchbook") ?? "{}") }; } catch { return usual; }
 })();
@@ -150,7 +151,7 @@ async function storeInk({ now = false } = {}) {
 
   const { epoch } = sheet;
   const target = drawing;
-  const picture = sheet.picture(520);
+  const picture = sheet.picture(900);
 
   sheet.stale = false;
   parts = [];
@@ -163,7 +164,8 @@ async function storeInk({ now = false } = {}) {
 /* ---------- Drawings ---------- */
 
 function measurePage() {
-  const aspect = window.innerWidth / window.innerHeight;
+  const { clientWidth, clientHeight } = $("desk");
+  const aspect = clientWidth / clientHeight;
 
   return aspect >= 1 ? { width: PAGE_LONG_MM, height: PAGE_LONG_MM / Math.min(aspect, 2.2) } : { width: PAGE_LONG_MM * Math.max(aspect, 1 / 2.2), height: PAGE_LONG_MM };
 }
@@ -173,7 +175,7 @@ function fitCanvas() {
   if (!sheet?.page) return;
 
   const { width, height } = sheet.page;
-  const scale = Math.min(window.innerWidth / width, window.innerHeight / height);
+  const scale = Math.min($("desk").clientWidth / width, $("desk").clientHeight / height);
 
   $("sheet").style.width = `${width * scale}px`;
   $("sheet").style.height = `${height * scale}px`;
@@ -262,12 +264,26 @@ function usePen() {
 function refreshPens() {
   const { pen, width, colour } = chosen();
 
-  $("pens").innerHTML = PEN_LIST.map(({ id, name }) => {
+  const draw = ({ id, name, brush }) => {
     const one = chosen(id);
+
+    if (brush) {
+      const half = 3 + 8 * Math.min(1, one.width / 14);
+      const dashes = id === "drybrush" ? 'stroke="var(--paper)" stroke-width="1.6" stroke-dasharray="9 3 15 5"' : "";
+      const lines = dashes ? [-0.5, 0, 0.5].map((at) => `<path d="M16 ${17 + at * half}C40 ${6 + at * half} 60 ${26 + at * half} 92 ${14 + at * half}" ${dashes}/>`).join("") : "";
+      const end = id === "flat" || id === "drybrush" ? half : 0.6;
+
+      return `<button data-pen="${id}" aria-pressed="${id === pen.id}"><svg viewBox="0 0 100 30"><path d="M10 ${17 - end}C36 ${7 - half} 60 ${25 - half} 90 ${14 - end}L90 ${14 + end}C62 ${25 + half} 36 ${7 + half} 10 ${17 + end}Z" fill="${one.colour}" opacity="${id === "watercolour" ? 0.6 : 1}"/>${lines}</svg>${name}</button>`;
+    }
+
     const thick = Math.min(18, id === "smudge" ? 14 : one.width * 5);
 
     return `<button data-pen="${id}" aria-pressed="${id === pen.id}"><svg viewBox="0 0 100 30"><path d="M12 19C28 2 38 28 52 15S76 8 88 15" stroke="${id === "smudge" ? "#8d92a0" : one.colour}" stroke-width="${thick}" opacity="${id === "smudge" ? 0.35 : 1}"/></svg>${name}</button>`;
-  }).join("");
+  };
+
+  $("pens").innerHTML = PEN_LIST.filter((one) => !one.brush).map(draw).join("");
+  $("brushes").innerHTML = PEN_LIST.filter((one) => one.brush).map(draw).join("");
+  refreshDrying();
   $("width").value = (width - pen.range[0]) / (pen.range[1] - pen.range[0]);
   $("width-now").textContent = `${width.toFixed(width < 2 ? 2 : 1)} mm`;
   $("inkrow").hidden = pen.id === "smudge";
@@ -275,6 +291,16 @@ function refreshPens() {
     + `<label aria-label="Any colour"><i></i><input id="anycolour" type="color" value="${colour}"></label>`;
   $("anycolour").onchange = (event) => choose({ colour: event.target.value });
   $("inkdot").style.background = pen.id === "smudge" ? "#8d92a0" : colour;
+}
+
+/** The slider runs from a tenth of the usual time, through usual in the middle of its marks, to four times. */
+const QUICKEST = 0.1, SLOWEST = 4;
+
+function refreshDrying() {
+  const seconds = chosen().pen.values.dryingTime * prefs.drying * 2.8 + 1.5;
+
+  $("drying").value = Math.log(prefs.drying / QUICKEST) / Math.log(SLOWEST / QUICKEST);
+  $("drying-now").textContent = seconds < 100 ? `${Math.round(seconds)} s` : `${(seconds / 60).toFixed(1)} min`;
 }
 
 function choose(change) {
@@ -308,8 +334,11 @@ function refreshUndo() {
 function step(back) {
   if (busy || input.busy) return;
 
-  const range = back ? sheet.undo() : sheet.redo();
+  noteChange(back ? sheet.undo() : sheet.redo());
+}
 
+/** Saves the drawing again after a stroke was taken out of it or put back. */
+function noteChange(range) {
   if (!range) return;
 
   if (range.stale) sheet.stale = true;
@@ -317,7 +346,7 @@ function step(back) {
 
   refreshUndo();
   wake();
-  if (range.stale) { clearTimeout(step.timer); step.timer = setTimeout(() => storeInk(), 700); } else saveStrokes();
+  if (range.stale) { clearTimeout(noteChange.timer); noteChange.timer = setTimeout(() => storeInk(), 700); } else saveStrokes();
 }
 
 function refreshMore() {
@@ -352,6 +381,7 @@ async function showGallery() {
     const card = document.createElement("li"), open = document.createElement("button"), foot = document.createElement("div"), when = document.createElement("span"), del = document.createElement("button");
 
     open.className = `open${one.id === drawing.id ? " now" : ""}`;
+    card.style.setProperty("--shape", one.page.width / one.page.height);
     open.style.aspectRatio = `${one.page.width} / ${one.page.height}`;
     when.textContent = new Date(one.updated).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
     open.setAttribute("aria-label", `Open drawing from ${when.textContent}`);
@@ -393,6 +423,38 @@ async function showGallery() {
   $("gallery").hidden = false;
 }
 
+/* ---------- Backup ---------- */
+
+async function backUp() {
+  say("Preparing your backup…", { lasts: 0 });
+  await storeInk({ now: true });
+  await queue;
+
+  const records = await store.readAll();
+
+  if (!records.drawings.length) { say("There are no drawings to back up yet."); return; }
+
+  const file = new File([await packBackup(records)], `Ink sketchbook backup ${new Date().toLocaleDateString("en-CA")}.inkbook`, { type: "application/octet-stream" });
+  const count = records.drawings.length;
+
+  // Safari only opens its share sheet straight after a tap, so this waits for one.
+  say(`${count} drawing${count === 1 ? "" : "s"} ready.`, { action: "Save backup", onAction: async () => {
+    try { await saveFile(file); say("Check that the backup is in Files before you delete anything.", { lasts: 7000 }); } catch (error) { if (error?.name !== "AbortError") say(`The backup could not be saved: ${error.message}`); }
+  } });
+}
+
+async function bringBack(file) {
+  say("Restoring…", { lasts: 0 });
+  await storeInk({ now: true });
+  await queue;
+
+  const added = await store.addAll(await unpackBackup(file));
+
+  if (added.has(drawing.id)) await openDrawing(drawing.id);
+  await showGallery();
+  say(added.size ? `${added.size} drawing${added.size === 1 ? "" : "s"} restored.` : "Everything in that backup is already here.");
+}
+
 /* ---------- Pictures ---------- */
 
 let picture = null;
@@ -413,19 +475,24 @@ async function showExport() {
   $("export").hidden = false;
 }
 
+async function saveFile(file) {
+  const downloads = window.claude ? await window.claude.use("downloads") : null;
+
+  if (downloads) await downloads.save({ filename: file.name, data: file });
+  else if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+  else {
+    const link = document.createElement("a");
+
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+}
+
 async function savePicture() {
   try {
-    const downloads = window.claude ? await window.claude.use("downloads") : null;
-
-    if (downloads) await downloads.save({ filename: picture.name, data: picture });
-    else if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [picture] })) await navigator.share({ files: [picture] });
-    else {
-      const link = document.createElement("a");
-
-      link.href = $("picture").src;
-      link.download = picture.name;
-      link.click();
-    }
+    await saveFile(picture);
   } catch (error) {
     if (error?.name !== "AbortError") $("export-note").textContent = "That did not work here. Touch and hold the picture to save it instead.";
   }
@@ -451,6 +518,7 @@ function connect() {
       refreshMore();
       say("Pencil found. Fingers now move the page instead of drawing.");
     },
+    onDiscard: noteChange,
     onStart() {
       clearTimeout(barTimer);
       showPanel(null);
@@ -470,9 +538,26 @@ function connect() {
   });
 
   for (const id of Object.keys(PANELS)) $(id).onclick = () => showPanel(id);
-  $("pens").onclick = (event) => { const id = event.target.closest("[data-pen]")?.dataset.pen; if (id) { prefs.pen = id; usePen(); } };
+  $("pens").onclick = $("brushes").onclick = (event) => { const id = event.target.closest("[data-pen]")?.dataset.pen; if (id) { prefs.pen = id; usePen(); } };
   $("inks").onclick = (event) => { const ink = event.target.closest("[data-ink]")?.dataset.ink; if (ink) choose({ colour: ink }); };
   $("width").oninput = (event) => { const { range } = chosen().pen; choose({ width: range[0] + (range[1] - range[0]) * Number(event.target.value) }); };
+  $("drying").oninput = (event) => {
+    prefs.drying = QUICKEST * (SLOWEST / QUICKEST) ** Number(event.target.value);
+    if (Math.abs(prefs.drying - 1) < 0.08) prefs.drying = 1;
+    sheet.settle();
+    sheet.drying = prefs.drying;
+    keepPrefs();
+    refreshDrying();
+    wake();
+  };
+  $("b-backup").onclick = () => { showPanel(null); backUp().catch(failed); };
+  $("restore").onchange = (event) => {
+    const [file] = event.target.files;
+
+    event.target.value = "";
+    showPanel(null);
+    if (file) bringBack(file).catch((error) => { console.error(error); say(`That backup could not be restored: ${error.message}`, { lasts: 8000 }); });
+  };
   $("papers").onclick = (event) => { const name = event.target.closest("[data-paper]")?.dataset.paper; if (name) usePaper({ paperName: name }); };
   $("rulings").onclick = (event) => { const id = event.target.closest("[data-ruling]")?.dataset.ruling; if (id) usePaper({ ruling: id }); };
   $("finger").onchange = (event) => { prefs.finger = event.target.checked; keepPrefs(); };
@@ -532,6 +617,7 @@ async function start() {
   sheet = new Sheet($("sheet"));
   if (!DETAIL[prefs.detail]) prefs.detail = "standard";
   sheet.setDetail(prefs.detail);
+  sheet.drying = prefs.drying;
   connect();
   usePen();
   refreshMore();

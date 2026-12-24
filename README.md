@@ -10,7 +10,7 @@ There is nothing to build. `app/` is this app; `engine/` is copied from https://
 2. In Settings > Pages, publish from the main branch.
 3. Open the address in Safari on the iPad, then Share > Add to Home Screen.
 
-It then runs full screen and works offline. Drawings stay on the iPad, inside that Home Screen app.
+It then runs full screen and works offline. Drawings stay on the iPad, inside that Home Screen app. Deleting the icon can delete them, so use Settings > Back up drawings first.
 
 ## As an iPad app (needs a Mac with Xcode)
 
@@ -27,5 +27,6 @@ Choose your team under Signing & Capabilities, connect the iPad and press Run. C
 ## Where to change things
 
 - Pens, inks and papers: `app/pens.js`
+- Paint brushes: `app/brushes.js`
 - Ink detail, screen sharpness and undo memory: `DETAIL` in `app/sheet.js`
 - Palm rejection and gestures: `app/input.js`
