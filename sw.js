@@ -1,5 +1,5 @@
 /** Keeps a copy of the app, so that it opens with no connection. With one, the newest files are used. */
-const CACHE = "ink-sketchbook-2";
+const CACHE = "ink-sketchbook-3";
 const FILES = [
   "./",
   "app/backup.js",

@@ -269,7 +269,7 @@ function refreshPens() {
 
     if (brush) {
       const half = 3 + 8 * Math.min(1, one.width / 14);
-      const dashes = id === "drybrush" ? 'stroke="var(--paper)" stroke-width="1.6" stroke-dasharray="9 3 15 5"' : "";
+      const dashes = id === "drybrush" ? 'stroke="var(--paper)" stroke-width="1.6" stroke-dasharray="26 5 38 7"' : "";
       const lines = dashes ? [-0.5, 0, 0.5].map((at) => `<path d="M16 ${17 + at * half}C40 ${6 + at * half} 60 ${26 + at * half} 92 ${14 + at * half}" ${dashes}/>`).join("") : "";
       const end = id === "flat" || id === "drybrush" ? half : 0.6;
 
@@ -278,7 +278,7 @@ function refreshPens() {
 
     const thick = Math.min(18, id === "smudge" ? 14 : one.width * 5);
 
-    return `<button data-pen="${id}" aria-pressed="${id === pen.id}"><svg viewBox="0 0 100 30"><path d="M12 19C28 2 38 28 52 15S76 8 88 15" stroke="${id === "smudge" ? "#8d92a0" : one.colour}" stroke-width="${thick}" opacity="${id === "smudge" ? 0.35 : 1}"/></svg>${name}</button>`;
+    return `<button data-pen="${id}" aria-pressed="${id === pen.id}"><svg viewBox="0 0 100 30"><path d="M12 19C28 2 38 28 52 15S76 8 88 15" stroke="${id === "smudge" ? "#9a978f" : one.colour}" stroke-width="${thick}" opacity="${id === "smudge" ? 0.35 : 1}"/></svg>${name}</button>`;
   };
 
   $("pens").innerHTML = PEN_LIST.filter((one) => !one.brush).map(draw).join("");
@@ -290,7 +290,7 @@ function refreshPens() {
   $("inks").innerHTML = (pen.id === "highlighter" ? HIGHLIGHTS : INKS).map((ink) => `<button data-ink="${ink}" aria-pressed="${ink === colour}" aria-label="Ink ${ink}"><i style="background:${ink}"></i></button>`).join("")
     + `<label aria-label="Any colour"><i></i><input id="anycolour" type="color" value="${colour}"></label>`;
   $("anycolour").onchange = (event) => choose({ colour: event.target.value });
-  $("inkdot").style.background = pen.id === "smudge" ? "#8d92a0" : colour;
+  document.documentElement.style.setProperty("--pen", pen.id === "smudge" ? "#a5a29a" : colour);
 }
 
 /** The slider runs from a tenth of the usual time, through usual in the middle of its marks, to four times. */
@@ -367,6 +367,20 @@ function showPanel(id) {
   }
 }
 
+/** "Today, 21:36", then "Yesterday, 21:36", then the date. */
+function describeTime(when) {
+  const date = new Date(when), midnight = new Date().setHours(0, 0, 0, 0);
+  const days = Math.round((midnight - new Date(when).setHours(0, 0, 0, 0)) / 864e5);
+  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+  if (days === 0) return `Today, ${time}`;
+  if (days === 1) return `Yesterday, ${time}`;
+
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "long", ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+}
+
+const BIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10.3 10.5v5.5M13.7 10.5v5.5"/></svg>';
+
 async function showGallery() {
   showPanel(null);
   saveStrokes();
@@ -383,7 +397,7 @@ async function showGallery() {
     open.className = `open${one.id === drawing.id ? " now" : ""}`;
     card.style.setProperty("--shape", one.page.width / one.page.height);
     open.style.aspectRatio = `${one.page.width} / ${one.page.height}`;
-    when.textContent = new Date(one.updated).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    when.textContent = describeTime(one.updated);
     open.setAttribute("aria-label", `Open drawing from ${when.textContent}`);
 
     if (one.picture) {
@@ -401,17 +415,20 @@ async function showGallery() {
       wake();
     };
     del.className = "del";
-    del.textContent = "Delete";
+    del.innerHTML = BIN;
+    del.setAttribute("aria-label", `Delete drawing from ${when.textContent}`);
     del.onclick = async () => {
       if (!del.dataset.sure) {
         del.dataset.sure = "yes";
-        del.textContent = "Delete for good?";
-        setTimeout(() => { delete del.dataset.sure; del.textContent = "Delete"; }, 3500);
+        del.textContent = "Delete for good";
+        del.setAttribute("aria-label", "Delete for good");
+        setTimeout(() => { delete del.dataset.sure; del.innerHTML = BIN; del.setAttribute("aria-label", `Delete drawing from ${when.textContent}`); }, 3500);
         return;
       }
 
       await enqueue(() => store.deleteDrawing(one.id));
       card.remove();
+      $("empty").hidden = $("cards").childElementCount > 0;
       if (one.id === drawing.id) await newDrawing();
     };
     foot.append(when, del);
@@ -420,6 +437,7 @@ async function showGallery() {
     return card;
   }));
 
+  $("empty").hidden = drawings.length > 0;
   $("gallery").hidden = false;
 }
 
